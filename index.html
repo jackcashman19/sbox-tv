@@ -22,7 +22,7 @@
 // "at" is where the video should be right now. It only counts once "begun" is 1: until somebody got past the ads, it waits at the start.
 // Videos start muted, because the browser refuses to start one with sound. The sound comes on once it plays.
 var screenBox = document.getElementById('screen'), note = document.getElementById('note');
-var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, clicked = false, heardAt = 0, heard = 0;
+var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, clicked = false, heardAt = 0, heard = 0, tries = 0;
 
 function script(src, done) {
 	if (loaded[src]) return done();
@@ -111,7 +111,17 @@ function youtube() {
 					if (e.data === 1) say('playing', data.isLive ? 0 : player.getDuration(), data.title);
 					if (e.data === 0) say('ended', player.getDuration(), data.title);
 				},
-				onError: function () { note.textContent = 'YouTube does not allow this video outside its own site.'; say('error', 0, ''); }
+				onError: function (e) {
+					// Errors can be a hiccup, so try twice more before giving up on the video.
+					if (tries++ < 2) return setTimeout(function () {
+						if (now.play !== mine) return;
+						if (now.begun === '1' && now.pause !== '1') { now.at = (Number(now.at) || 0) + (Date.now() - heardAt) / 1000; heardAt = Date.now(); }
+						clear();
+						youtube();
+					}, 1500);
+					note.textContent = 'YouTube does not allow this video outside its own site.';
+					say('error', 0, 'YouTube error ' + e.data);
+				}
 			}
 		});
 	}
@@ -160,6 +170,7 @@ function step() {
 	heardAt = Date.now();
 
 	if (fresh) {
+		tries = 0;
 		clear();
 		kickMuted = null;
 		if (now.kind === 'yt') youtube();
