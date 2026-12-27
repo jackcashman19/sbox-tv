@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>TV</title>
+<style>
+	html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+	#screen, #screen > *, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+	#note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8%; box-sizing: border-box; color: #cfd6dd; font: 600 34px Poppins, Arial, sans-serif; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<div id="note"></div>
+<script>
+// The TV in the game steers this page through the part of the address after #, and reads the answer back the same way.
+//   game -> page:  #kind=yt&id=VIDEO&at=SECONDS&vol=0-100&pause=0|1&play=NUMBER
+//   page -> game:  #state=playing|ended|error&play=NUMBER&length=SECONDS&title=TEXT
+// "at" is where the video should be right now. A volume change never reloads the video.
+var screenBox = document.getElementById('screen'), note = document.getElementById('note');
+var now = {}, player = null, ready = false, told = '', last = null, loaded = {};
+
+function script(src, done) {
+	if (loaded[src]) return done();
+	var s = document.createElement('script');
+	s.src = src;
+	s.onload = function () { loaded[src] = true; done(); };
+	s.onerror = function () { say('error', 0, ''); note.textContent = 'This site could not be reached.'; };
+	document.head.appendChild(s);
+}
+
+function say(state, length, title) {
+	var text = 'state=' + state + '&play=' + now.play + '&length=' + Math.round(length || 0) + '&title=' + encodeURIComponent((title || '').slice(0, 80));
+	if (text === told) return;
+	told = text;
+	last = [state, length, title];
+	location.hash = text;
+}
+
+function read() {
+	var out = {};
+	new URLSearchParams(location.hash.slice(1)).forEach(function (value, key) { out[key] = value; });
+	return out;
+}
+
+function clear() {
+	ready = false;
+	player = null;
+	last = null;
+	told = '';
+	note.textContent = '';
+	screenBox.innerHTML = '<div id="player"></div>';
+}
+
+function volume() {
+	if (!ready || !player) return;
+	var v = Math.max(0, Math.min(100, Number(now.vol) || 0));
+	if (now.kind === 'yt') { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); }
+	else if (player.setVolume) { player.setVolume(v / 100); player.setMuted(v === 0); }
+}
+
+function pause() {
+	if (!ready || !player) return;
+	var stop = now.pause === '1';
+	if (now.kind === 'yt') { if (stop) player.pauseVideo(); else player.playVideo(); }
+	else if (player.pause) { if (stop) player.pause(); else player.play(); }
+}
+
+function youtube() {
+	var mine = now.play;
+	function make() {
+		if (now.play !== mine) return;
+		player = new YT.Player('player', {
+			host: 'https://www.youtube.com',
+			videoId: now.id,
+			playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3, playsinline: 1, start: Math.floor(Number(now.at) || 0), origin: location.origin },
+			events: {
+				onReady: function () { ready = true; volume(); pause(); },
+				onStateChange: function (e) {
+					var data = player.getVideoData ? player.getVideoData() : {};
+					if (e.data === 1) say('playing', data.isLive ? 0 : player.getDuration(), data.title);
+					if (e.data === 0) say('ended', player.getDuration(), data.title);
+				},
+				onError: function () { note.textContent = 'YouTube does not allow this video outside its own site.'; say('error', 0, ''); }
+			}
+		});
+	}
+	if (window.YT && YT.Player) return make();
+	window.onYouTubeIframeAPIReady = make;
+	script('https://www.youtube.com/iframe_api', function () {});
+}
+
+function twitch() {
+	var mine = now.play;
+	script('https://player.twitch.tv/js/embed/v1.js', function () {
+		if (now.play !== mine) return;
+		var o = { width: '100%', height: '100%', parent: [location.hostname], autoplay: true, controls: false, muted: false };
+		if (now.kind === 'tw') o.channel = now.id;
+		else { o.video = now.id; o.time = Math.floor(Number(now.at) || 0) + 's'; }
+		player = new Twitch.Player('player', o);
+		player.addEventListener(Twitch.Player.READY, function () { ready = true; volume(); pause(); });
+		player.addEventListener(Twitch.Player.PLAYING, function () { volume(); var d = player.getDuration(); say('playing', isFinite(d) ? d : 0, now.id); });
+		player.addEventListener(Twitch.Player.ENDED, function () { say('ended', 0, now.id); });
+		player.addEventListener(Twitch.Player.OFFLINE, function () { say('offline', 0, now.id); });
+	});
+}
+
+// Kick has no way to set the volume from outside, so it is only on or off.
+var kickMuted = null;
+function kick() {
+	var muted = !(Number(now.vol) > 0);
+	if (kickMuted === muted) return;
+	kickMuted = muted;
+	screenBox.innerHTML = '';
+	var f = document.createElement('iframe');
+	f.allow = 'autoplay; fullscreen';
+	f.src = 'https://player.kick.com/' + encodeURIComponent(now.id) + '?autoplay=true&muted=' + muted;
+	screenBox.appendChild(f);
+	say('playing', 0, now.id);
+}
+
+function step() {
+	var next = read();
+	if (next.state || !next.kind) return;
+	var fresh = next.play !== now.play || next.id !== now.id || next.kind !== now.kind;
+	var before = now;
+	now = next;
+	told = '';
+
+	if (fresh) {
+		clear();
+		kickMuted = null;
+		if (now.kind === 'yt') youtube();
+		else if (now.kind === 'tw' || now.kind === 'twv') twitch();
+		else if (now.kind === 'kick') kick();
+		return;
+	}
+
+	// The game's message replaced our answer in the address, so give it again.
+	if (last) setTimeout(function () { if (!read().state && last) { told = ''; say(last[0], last[1], last[2]); } }, 400);
+
+	if (now.kind === 'kick') return kick();
+	if (now.vol !== before.vol) volume();
+	if (now.pause !== before.pause) pause();
+	if (ready && now.seek !== before.seek && player.seekTo) player.seekTo(Number(now.at) || 0, true);
+}
+
+window.addEventListener('hashchange', step);
+step();
+</script>
+</body>
+</html>
