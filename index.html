@@ -7,12 +7,14 @@
 <style>
 	html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 	#screen, #screen > *, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+	#glass { position: absolute; inset: 0; }
 	#note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8%; box-sizing: border-box; color: #cfd6dd; font: 600 34px Poppins, Arial, sans-serif; pointer-events: none; }
 </style>
 </head>
 <body>
 <div id="screen"></div>
 <div id="note"></div>
+<div id="glass"></div>
 <script>
 // The TV in the game steers this page through the part of the address after #, and reads the answer back the same way.
 //   game -> page:  #kind=yt&id=VIDEO&at=SECONDS&vol=0-100&pause=0|1&begun=0|1&play=NUMBER
@@ -20,7 +22,7 @@
 // "at" is where the video should be right now. It only counts once "begun" is 1: until somebody got past the ads, it waits at the start.
 // Videos start muted, because the browser refuses to start one with sound. The sound comes on once it plays.
 var screenBox = document.getElementById('screen'), note = document.getElementById('note');
-var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, heardAt = 0;
+var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, clicked = false, heardAt = 0;
 
 function script(src, done) {
 	if (loaded[src]) return done();
@@ -57,7 +59,7 @@ function clear() {
 }
 
 function volume() {
-	if (!ready || !player || !started || refused) return;
+	if (!ready || !player || !started || !clicked || refused) return;
 	var v = Math.max(0, Math.min(100, Number(now.vol) || 0));
 	if (now.kind === 'yt') { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); }
 	else if (player.setVolume) { player.setVolume(v / 100); player.setMuted(v === 0); }
@@ -161,6 +163,15 @@ function step() {
 	if (now.pause !== before.pause) pause();
 	sync();
 }
+
+// The browser keeps everything silent until the page has been clicked, so the TV clicks this glass.
+document.getElementById('glass').addEventListener('mousedown', function () {
+	if (clicked) return;
+	clicked = true;
+	refused = false;
+	if (now.kind === 'kick') { kickMuted = null; kick(); }
+	else volume();
+});
 
 window.addEventListener('hashchange', step);
 step();
