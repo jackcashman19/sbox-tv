@@ -15,11 +15,12 @@
 <div id="note"></div>
 <script>
 // The TV in the game steers this page through the part of the address after #, and reads the answer back the same way.
-//   game -> page:  #kind=yt&id=VIDEO&at=SECONDS&vol=0-100&pause=0|1&play=NUMBER
+//   game -> page:  #kind=yt&id=VIDEO&at=SECONDS&vol=0-100&pause=0|1&begun=0|1&play=NUMBER
 //   page -> game:  #state=playing|ended|error&play=NUMBER&length=SECONDS&title=TEXT
-// "at" is where the video should be right now. A volume change never reloads the video.
+// "at" is where the video should be right now. It only counts once "begun" is 1: until somebody got past the ads, it waits at the start.
+// Videos start muted, because the browser refuses to start one with sound. The sound comes on once it plays.
 var screenBox = document.getElementById('screen'), note = document.getElementById('note');
-var now = {}, player = null, ready = false, told = '', last = null, loaded = {};
+var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, heardAt = 0;
 
 function script(src, done) {
 	if (loaded[src]) return done();
@@ -46,6 +47,8 @@ function read() {
 
 function clear() {
 	ready = false;
+	started = false;
+	refused = false;
 	player = null;
 	last = null;
 	told = '';
@@ -54,7 +57,7 @@ function clear() {
 }
 
 function volume() {
-	if (!ready || !player) return;
+	if (!ready || !player || !started || refused) return;
 	var v = Math.max(0, Math.min(100, Number(now.vol) || 0));
 	if (now.kind === 'yt') { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); }
 	else if (player.setVolume) { player.setVolume(v / 100); player.setMuted(v === 0); }
@@ -67,6 +70,16 @@ function pause() {
 	else if (player.pause) { if (stop) player.pause(); else player.play(); }
 }
 
+// After an ad, or when joining late, jump to where everybody else is.
+function sync() {
+	if (!ready || !started || now.begun !== '1' || now.pause === '1' || !player || !player.getCurrentTime) return;
+	if (now.kind !== 'yt' && now.kind !== 'twv') return;
+	var goal = (Number(now.at) || 0) + (Date.now() - heardAt) / 1000;
+	if (Math.abs(player.getCurrentTime() - goal) < 4) return;
+	if (now.kind === 'yt') player.seekTo(goal, true);
+	else player.seek(goal);
+}
+
 function youtube() {
 	var mine = now.play;
 	function make() {
@@ -74,11 +87,13 @@ function youtube() {
 		player = new YT.Player('player', {
 			host: 'https://www.youtube.com',
 			videoId: now.id,
-			playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3, playsinline: 1, start: Math.floor(Number(now.at) || 0), origin: location.origin },
+			playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, iv_load_policy: 3, playsinline: 1, start: Math.floor(Number(now.at) || 0), origin: location.origin },
 			events: {
 				onReady: function () { ready = true; volume(); pause(); },
 				onStateChange: function (e) {
 					var data = player.getVideoData ? player.getVideoData() : {};
+					if (e.data === 1) { started = true; volume(); sync(); }
+					if (e.data === 2 && now.pause !== '1' && !refused) { refused = true; player.mute(); player.playVideo(); }
 					if (e.data === 1) say('playing', data.isLive ? 0 : player.getDuration(), data.title);
 					if (e.data === 0) say('ended', player.getDuration(), data.title);
 				},
@@ -95,12 +110,12 @@ function twitch() {
 	var mine = now.play;
 	script('https://player.twitch.tv/js/embed/v1.js', function () {
 		if (now.play !== mine) return;
-		var o = { width: '100%', height: '100%', parent: [location.hostname], autoplay: true, controls: false, muted: false };
+		var o = { width: '100%', height: '100%', parent: [location.hostname], autoplay: true, controls: false, muted: true };
 		if (now.kind === 'tw') o.channel = now.id;
 		else { o.video = now.id; o.time = Math.floor(Number(now.at) || 0) + 's'; }
 		player = new Twitch.Player('player', o);
 		player.addEventListener(Twitch.Player.READY, function () { ready = true; volume(); pause(); });
-		player.addEventListener(Twitch.Player.PLAYING, function () { volume(); var d = player.getDuration(); say('playing', isFinite(d) ? d : 0, now.id); });
+		player.addEventListener(Twitch.Player.PLAYING, function () { started = true; volume(); sync(); var d = player.getDuration(); say('playing', isFinite(d) ? d : 0, now.id); });
 		player.addEventListener(Twitch.Player.ENDED, function () { say('ended', 0, now.id); });
 		player.addEventListener(Twitch.Player.OFFLINE, function () { say('offline', 0, now.id); });
 	});
@@ -127,6 +142,7 @@ function step() {
 	var before = now;
 	now = next;
 	told = '';
+	heardAt = Date.now();
 
 	if (fresh) {
 		clear();
@@ -143,7 +159,7 @@ function step() {
 	if (now.kind === 'kick') return kick();
 	if (now.vol !== before.vol) volume();
 	if (now.pause !== before.pause) pause();
-	if (ready && now.seek !== before.seek && player.seekTo) player.seekTo(Number(now.at) || 0, true);
+	sync();
 }
 
 window.addEventListener('hashchange', step);
