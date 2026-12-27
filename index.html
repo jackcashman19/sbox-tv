@@ -22,7 +22,7 @@
 // "at" is where the video should be right now. It only counts once "begun" is 1: until somebody got past the ads, it waits at the start.
 // Videos start muted, because the browser refuses to start one with sound. The sound comes on once it plays.
 var screenBox = document.getElementById('screen'), note = document.getElementById('note');
-var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, clicked = false, heardAt = 0;
+var now = {}, player = null, ready = false, told = '', last = null, loaded = {}, started = false, refused = false, clicked = false, heardAt = 0, heard = 0;
 
 function script(src, done) {
 	if (loaded[src]) return done();
@@ -51,6 +51,7 @@ function clear() {
 	ready = false;
 	started = false;
 	refused = false;
+	heard = 0;
 	player = null;
 	last = null;
 	told = '';
@@ -60,10 +61,21 @@ function clear() {
 
 function volume() {
 	if (!ready || !player || !started || !clicked || refused) return;
-	var v = Math.max(0, Math.min(100, Number(now.vol) || 0));
-	if (now.kind === 'yt') { player.setVolume(v); if (v > 0) player.unMute(); else player.mute(); }
-	else if (player.setVolume) { player.setVolume(v / 100); player.setMuted(v === 0); }
+	var goal = Math.max(0, Math.min(100, Number(now.vol) || 0));
+	if (Math.abs(goal - heard) < 0.3) heard = goal;
+	else heard += (goal - heard) * 0.2;
+	if (now.kind === 'yt') {
+		// Unmuting makes YouTube jump up to 5, so it happens once, before the volume is set.
+		if (player.isMuted()) player.unMute();
+		if (player.getVolume() !== Math.round(heard)) player.setVolume(Math.round(heard));
+	}
+	else if (player.setVolume) {
+		if (player.getMuted()) player.setMuted(false);
+		player.setVolume(heard / 100);
+	}
 }
+// Glides to the wanted volume instead of jumping there.
+setInterval(volume, 40);
 
 function pause() {
 	if (!ready || !player) return;
@@ -126,7 +138,8 @@ function twitch() {
 // Kick has no way to set the volume from outside, so it is only on or off.
 var kickMuted = null;
 function kick() {
-	var muted = !(Number(now.vol) > 0);
+	var vol = Number(now.vol) || 0;
+	var muted = kickMuted === false ? vol < 1 : vol < 2;
 	if (kickMuted === muted) return;
 	kickMuted = muted;
 	screenBox.innerHTML = '';
@@ -159,7 +172,6 @@ function step() {
 	if (last) setTimeout(function () { if (!read().state && last) { told = ''; say(last[0], last[1], last[2]); } }, 400);
 
 	if (now.kind === 'kick') return kick();
-	if (now.vol !== before.vol) volume();
 	if (now.pause !== before.pause) pause();
 	sync();
 }
